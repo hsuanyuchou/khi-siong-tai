@@ -1,3 +1,4 @@
 [submodule "skyfall"]
 	path = skyfall
-	url = https://github.com/stanfordio/skyfall.git
+	# url = https://github.com/stanfordio/skyfall.git
+	url = https://gitlab.oit.duke.edu/hc407/skyfall.git
