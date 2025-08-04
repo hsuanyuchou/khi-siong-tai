@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/bluesky-social/indigo/api/bsky"
 	"github.com/bluesky-social/indigo/xrpc"
@@ -18,9 +17,8 @@ import (
 )
 
 func main() {
-	const numWorkers = 3
+	const numWorkers = 65
 	const numJobs = 999_999
-	const rateLimit = 1_000 * time.Millisecond
 
 	stlFilepath := filepath.Join(".", "sacred-timeline.jsonl")
 	if _, err := os.Stat(stlFilepath); err == nil {
@@ -36,14 +34,13 @@ func main() {
 
 	wg := sync.WaitGroup{}
 	jobs := make(chan string, numJobs)
-	rateLimiter := time.Tick(rateLimit)
 
 	for w := 1; w <= numWorkers; w++ {
 		wg.Add(1)
 
 		go func() {
 			defer wg.Done()
-			hireWorker(w, jobs, stlWriter, rateLimiter)
+			hireWorker(w, jobs, stlWriter)
 		}()
 	}
 	defer wg.Wait()
@@ -68,7 +65,7 @@ func main() {
 	close(jobs)
 }
 
-func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer, rateLimiter <-chan time.Time) {
+func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer) {
 	log.Println("worker", id, "hired")
 
 	ctx := context.Background()
@@ -80,7 +77,6 @@ func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer, rateLimiter
 		actor := j
 		cursor := ""
 		for {
-			<-rateLimiter
 			log.Println("worker", id, "working on job", j[:14], "w cursor", cursor)
 
 			output, err := bsky.FeedGetAuthorFeed(ctx, c, actor, cursor, "", true, 100)
