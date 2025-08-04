@@ -43,7 +43,7 @@ func main() {
 
 		go func() {
 			defer wg.Done()
-			hireWorker(w, jobs, stlWriter)
+			hireWorker(w, jobs, stlWriter, rateLimiter)
 		}()
 	}
 	defer wg.Wait()
@@ -55,7 +55,6 @@ func main() {
 
 	censusScanner := bufio.NewScanner(censusFile)
 	for censusScanner.Scan() {
-		<-rateLimiter
 
 		line := censusScanner.Text()
 		censusEntry := census.CensusFileEntry{}
@@ -69,18 +68,21 @@ func main() {
 	close(jobs)
 }
 
-func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer) {
-	log.Println("worker", id, "checked in")
+func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer, rateLimiter <-chan time.Time) {
+	log.Println("worker", id, "hired")
 
 	ctx := context.Background()
 	c := &xrpc.Client{Host: "https://public.api.bsky.app"}
 
 	for j := range jobs {
-		log.Println("job", j, "given to worker", id)
+		log.Println("worker", id, "got job", j)
 
 		actor := j
 		cursor := ""
 		for {
+			<-rateLimiter
+			log.Println("worker", id, "working on job", j[:14], "w cursor", cursor)
+
 			output, err := bsky.FeedGetAuthorFeed(ctx, c, actor, cursor, "", true, 100)
 			check(err, "l85", "actor: "+actor, "cursor: "+cursor)
 
@@ -98,10 +100,10 @@ func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer) {
 			cursor = *output.Cursor
 		}
 
-		log.Println("job", j, "done by worker", id)
+		log.Println("worker", id, "finished job", j)
 	}
 
-	log.Println("worker", id, "checked out")
+	log.Println("worker", id, "dismissed")
 }
 
 func check(e error, msgs ...string) {
