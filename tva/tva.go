@@ -26,10 +26,10 @@ func main() {
 	if _, err := os.Stat(stlFilepath); err == nil {
 		log.Fatalln(stlFilepath, "exists. Move it elsewhere before retry.")
 	} else if !errors.Is(err, os.ErrNotExist) {
-		check(err)
+		check(err, "l29")
 	}
 	stlFile, err := os.Create(stlFilepath)
-	check(err)
+	check(err, "l32")
 	defer stlFile.Close()
 
 	stlWriter := bufio.NewWriter(stlFile)
@@ -50,7 +50,7 @@ func main() {
 
 	censusFilepath := filepath.Join(".", "census.jsonl")
 	censusFile, err := os.Open(censusFilepath)
-	check(err)
+	check(err, "l53")
 	defer censusFile.Close()
 
 	censusScanner := bufio.NewScanner(censusFile)
@@ -61,11 +61,11 @@ func main() {
 		censusEntry := census.CensusFileEntry{}
 
 		err := json.Unmarshal([]byte(line), &censusEntry)
-		check(err)
+		check(err, "l64")
 
 		jobs <- censusEntry.Did
 	}
-	check(censusScanner.Err())
+	check(censusScanner.Err(), "l68")
 	close(jobs)
 }
 
@@ -82,15 +82,15 @@ func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer) {
 		cursor := ""
 		for {
 			output, err := bsky.FeedGetAuthorFeed(ctx, c, actor, cursor, "", true, 100)
-			check(err)
+			check(err, "l85", "actor: "+actor, "cursor: "+cursor)
 
 			byteProfile, err := json.Marshal(output)
-			check(err)
+			check(err, "l88", "actor: "+actor, "cursor: "+cursor)
 
 			_, err = fmt.Fprintln(stlWriter, string(byteProfile))
-			check(err)
+			check(err, "l91", "actor: "+actor, "cursor: "+cursor)
 			err = stlWriter.Flush()
-			check(err)
+			check(err, "l93", "actor: "+actor, "cursor: "+cursor)
 
 			if output.Cursor == nil {
 				break
@@ -104,8 +104,11 @@ func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer) {
 	log.Println("worker", id, "checked out")
 }
 
-func check(e error) {
+func check(e error, msgs ...string) {
 	if e != nil {
-		log.Fatal(e)
+		for _, msg := range msgs {
+			log.Println(msg)
+		}
+		log.Println(e)
 	}
 }
