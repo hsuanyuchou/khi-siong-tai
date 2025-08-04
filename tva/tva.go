@@ -78,20 +78,26 @@ func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer) {
 	for j := range jobs {
 		log.Println("job", j, "given to worker", id)
 
-		actors := []string{j}
+		actor := j
+		cursor := ""
+		for {
+			output, err := bsky.FeedGetAuthorFeed(ctx, c, actor, cursor, "", true, 100)
+			check(err)
 
-		output, err := bsky.ActorGetProfiles(ctx, c, actors)
-		check(err)
-
-		for _, profile := range output.Profiles {
-			byteProfile, err := json.Marshal(profile)
+			byteProfile, err := json.Marshal(output)
 			check(err)
 
 			_, err = fmt.Fprintln(stlWriter, string(byteProfile))
 			check(err)
 			err = stlWriter.Flush()
 			check(err)
+
+			if output.Cursor == nil {
+				break
+			}
+			cursor = *output.Cursor
 		}
+
 		log.Println("job", j, "done by worker", id)
 	}
 
