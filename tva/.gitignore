@@ -32,5 +32,6 @@ go.work.sum
 # .vscode/
 
 # TVA input output files
+tva
 census.jsonl
 sacred-timeline.jsonl
