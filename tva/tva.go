@@ -32,7 +32,7 @@ func main() {
 
 	wg := sync.WaitGroup{}
 	jobs := make(chan string, numJobs)
-	results := make(chan *bsky.FeedGetAuthorFeed_Output, numResults)
+	results := make(chan []*bsky.FeedDefs_FeedViewPost, numResults)
 
 	stlFile := prepareOutputFile()
 	go hireWriter(stlFile, results)
@@ -68,7 +68,7 @@ func prepareOutputFile() *os.File {
 	return stlFile
 }
 
-func hireWriter(stlFile *os.File, results <-chan *bsky.FeedGetAuthorFeed_Output) {
+func hireWriter(stlFile *os.File, results <-chan []*bsky.FeedDefs_FeedViewPost) {
 	defer stlFile.Close()
 
 	stlWriter := bufio.NewWriter(stlFile)
@@ -85,7 +85,7 @@ func hireWriter(stlFile *os.File, results <-chan *bsky.FeedGetAuthorFeed_Output)
 	check(err, "Error flushing the write buffer to output.")
 }
 
-func hireWorker(id int, jobs <-chan string, results chan<- *bsky.FeedGetAuthorFeed_Output) {
+func hireWorker(id int, jobs <-chan string, results chan<- []*bsky.FeedDefs_FeedViewPost) {
 	log.Println("worker", id, "hired")
 
 	ctx := context.Background()
@@ -96,6 +96,7 @@ func hireWorker(id int, jobs <-chan string, results chan<- *bsky.FeedGetAuthorFe
 
 		actor := j
 		cursor := ""
+		authorFeed := []*bsky.FeedDefs_FeedViewPost{}
 		for {
 			log.Println("worker", id, "working on job", j, "w cursor", cursor)
 
@@ -105,13 +106,14 @@ func hireWorker(id int, jobs <-chan string, results chan<- *bsky.FeedGetAuthorFe
 				break
 			}
 
-			results <- output
+			authorFeed = append(authorFeed, output.Feed...)
 
 			if output.Cursor == nil {
 				break
 			}
 			cursor = *output.Cursor
 		}
+		results <- authorFeed
 
 		log.Println("worker", id, "finished job", j)
 	}
