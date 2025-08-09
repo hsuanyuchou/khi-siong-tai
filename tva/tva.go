@@ -16,6 +16,15 @@ import (
 	"github.com/stanfordio/skyfall/pkg/census"
 )
 
+func check(e error, msgs ...string) {
+	if e != nil {
+		for _, msg := range msgs {
+			log.Println(msg)
+		}
+		log.Println(e)
+	}
+}
+
 func main() {
 	const numWorkers = 65
 	const numJobs = 999_999
@@ -25,62 +34,55 @@ func main() {
 	jobs := make(chan string, numJobs)
 	results := make(chan *bsky.FeedGetAuthorFeed_Output, numResults)
 
-	go func() {
-		stlFilepath := filepath.Join(".", "sacred-timeline.jsonl")
-
-		if _, err := os.Stat(stlFilepath); err == nil {
-			log.Fatalln("Output file exists at", stlFilepath, ". Move it elsewhere before retry.")
-		} else if !errors.Is(err, os.ErrNotExist) {
-			check(err, "Error getting output file status, but not because it does not exist.")
-		}
-
-		stlFile, err := os.Create(stlFilepath)
-		check(err, "Error creating output file.")
-		defer stlFile.Close()
-
-		stlWriter := bufio.NewWriter(stlFile)
-
-		for output := range results {
-			b, err := json.Marshal(output)
-			check(err, "Error marshaling output.")
-
-			_, err = fmt.Fprintln(stlWriter, string(b))
-			check(err, "Error buffered-writing output.")
-		}
-
-		err = stlWriter.Flush()
-		check(err, "Error flushing the write buffer to output.")
-	}()
+	stlFile := prepareOutputFile()
+	go hireWriter(stlFile, results)
 
 	for w := 1; w <= numWorkers; w++ {
 		wg.Add(1)
-
 		go func() {
 			defer wg.Done()
 			hireWorker(w, jobs, results)
 		}()
 	}
 
-	censusFilepath := filepath.Join(".", "census.jsonl")
-	censusFile, err := os.Open(censusFilepath)
-	check(err, "l53")
-	defer censusFile.Close()
+	censusFile := prepareInputFile()
+	hireScanner(censusFile, jobs)
 
-	censusScanner := bufio.NewScanner(censusFile)
-	for censusScanner.Scan() {
-		line := censusScanner.Text()
-		censusEntry := census.CensusFileEntry{}
-
-		err := json.Unmarshal([]byte(line), &censusEntry)
-		check(err, "l64")
-
-		jobs <- censusEntry.Did
-	}
-	check(censusScanner.Err(), "l68")
 	close(jobs)
-
 	wg.Wait()
 	close(results)
+}
+
+func prepareOutputFile() *os.File {
+	stlFilepath := filepath.Join(".", "sacred-timeline.jsonl")
+
+	if _, err := os.Stat(stlFilepath); err == nil {
+		log.Fatalln("Output file exists at " + stlFilepath + " .")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		check(err, "Error getting output file status, but not because it does not exist.")
+	}
+
+	stlFile, err := os.Create(stlFilepath)
+	check(err, "Error creating output file.")
+
+	return stlFile
+}
+
+func hireWriter(stlFile *os.File, results <-chan *bsky.FeedGetAuthorFeed_Output) {
+	defer stlFile.Close()
+
+	stlWriter := bufio.NewWriter(stlFile)
+
+	for output := range results {
+		b, err := json.Marshal(output)
+		check(err, "Error marshaling output.")
+
+		_, err = fmt.Fprintln(stlWriter, string(b))
+		check(err, "Error buffered-writing output.")
+	}
+
+	err := stlWriter.Flush()
+	check(err, "Error flushing the write buffer to output.")
 }
 
 func hireWorker(id int, jobs <-chan string, results chan<- *bsky.FeedGetAuthorFeed_Output) {
@@ -117,11 +119,27 @@ func hireWorker(id int, jobs <-chan string, results chan<- *bsky.FeedGetAuthorFe
 	log.Println("worker", id, "dismissed")
 }
 
-func check(e error, msgs ...string) {
-	if e != nil {
-		for _, msg := range msgs {
-			log.Println(msg)
-		}
-		log.Println(e)
+func prepareInputFile() *os.File {
+	censusFilepath := filepath.Join(".", "census.jsonl")
+
+	censusFile, err := os.Open(censusFilepath)
+	check(err, "Error opening input file "+censusFilepath+" .")
+
+	return censusFile
+}
+
+func hireScanner(censusFile *os.File, jobs chan<- string) {
+	defer censusFile.Close()
+
+	censusScanner := bufio.NewScanner(censusFile)
+	for censusScanner.Scan() {
+		line := censusScanner.Text()
+		censusEntry := census.CensusFileEntry{}
+
+		err := json.Unmarshal([]byte(line), &censusEntry)
+		check(err, "Error unmarshaling line.", "line:"+line)
+
+		jobs <- censusEntry.Did
 	}
+	check(censusScanner.Err(), "Error buffered-scanning.")
 }
