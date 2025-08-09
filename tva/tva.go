@@ -16,6 +16,12 @@ import (
 	"github.com/stanfordio/skyfall/pkg/census"
 )
 
+type SacredTimelineEntry struct {
+	Did      string                        `json:"did"`
+	NumPosts int64                         `json:"numPosts"`
+	Posts    []*bsky.FeedDefs_FeedViewPost `json:"posts"`
+}
+
 func check(e error, msgs ...string) {
 	if e != nil {
 		for _, msg := range msgs {
@@ -32,7 +38,7 @@ func main() {
 
 	wg := sync.WaitGroup{}
 	jobs := make(chan string, numJobs)
-	results := make(chan []*bsky.FeedDefs_FeedViewPost, numResults)
+	results := make(chan SacredTimelineEntry, numResults)
 
 	stlFile := prepareOutputFile()
 	go hireWriter(stlFile, results)
@@ -68,7 +74,7 @@ func prepareOutputFile() *os.File {
 	return stlFile
 }
 
-func hireWriter(stlFile *os.File, results <-chan []*bsky.FeedDefs_FeedViewPost) {
+func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry) {
 	defer stlFile.Close()
 
 	stlWriter := bufio.NewWriter(stlFile)
@@ -85,7 +91,7 @@ func hireWriter(stlFile *os.File, results <-chan []*bsky.FeedDefs_FeedViewPost) 
 	check(err, "Error flushing the write buffer to output.")
 }
 
-func hireWorker(id int, jobs <-chan string, results chan<- []*bsky.FeedDefs_FeedViewPost) {
+func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) {
 	log.Println("worker", id, "hired")
 
 	ctx := context.Background()
@@ -113,7 +119,7 @@ func hireWorker(id int, jobs <-chan string, results chan<- []*bsky.FeedDefs_Feed
 			}
 			cursor = *output.Cursor
 		}
-		results <- authorFeed
+		results <- SacredTimelineEntry{Did: j, NumPosts: int64(len(authorFeed)), Posts: authorFeed}
 
 		log.Println("worker", id, "finished job", j)
 	}
