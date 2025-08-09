@@ -19,31 +19,47 @@ import (
 func main() {
 	const numWorkers = 65
 	const numJobs = 999_999
-
-	stlFilepath := filepath.Join(".", "sacred-timeline.jsonl")
-	if _, err := os.Stat(stlFilepath); err == nil {
-		log.Fatalln(stlFilepath, "exists. Move it elsewhere before retry.")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		check(err, "l29")
-	}
-	stlFile, err := os.Create(stlFilepath)
-	check(err, "l32")
-	defer stlFile.Close()
-
-	stlWriter := bufio.NewWriter(stlFile)
+	const numResults = 999_999
 
 	wg := sync.WaitGroup{}
 	jobs := make(chan string, numJobs)
+	results := make(chan *bsky.FeedGetAuthorFeed_Output, numResults)
+
+	go func() {
+		stlFilepath := filepath.Join(".", "sacred-timeline.jsonl")
+
+		if _, err := os.Stat(stlFilepath); err == nil {
+			log.Fatalln("Output file exists at", stlFilepath, ". Move it elsewhere before retry.")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			check(err, "Error getting output file status, but not because it does not exist.")
+		}
+
+		stlFile, err := os.Create(stlFilepath)
+		check(err, "Error creating output file.")
+		defer stlFile.Close()
+
+		stlWriter := bufio.NewWriter(stlFile)
+
+		for output := range results {
+			b, err := json.Marshal(output)
+			check(err, "Error marshaling output.")
+
+			_, err = fmt.Fprintln(stlWriter, string(b))
+			check(err, "Error buffered-writing output.")
+		}
+
+		err = stlWriter.Flush()
+		check(err, "Error flushing the write buffer to output.")
+	}()
 
 	for w := 1; w <= numWorkers; w++ {
 		wg.Add(1)
 
 		go func() {
 			defer wg.Done()
-			hireWorker(w, jobs, stlWriter)
+			hireWorker(w, jobs, results)
 		}()
 	}
-	defer wg.Wait()
 
 	censusFilepath := filepath.Join(".", "census.jsonl")
 	censusFile, err := os.Open(censusFilepath)
@@ -52,7 +68,6 @@ func main() {
 
 	censusScanner := bufio.NewScanner(censusFile)
 	for censusScanner.Scan() {
-
 		line := censusScanner.Text()
 		censusEntry := census.CensusFileEntry{}
 
@@ -63,9 +78,12 @@ func main() {
 	}
 	check(censusScanner.Err(), "l68")
 	close(jobs)
+
+	wg.Wait()
+	close(results)
 }
 
-func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer) {
+func hireWorker(id int, jobs <-chan string, results chan<- *bsky.FeedGetAuthorFeed_Output) {
 	log.Println("worker", id, "hired")
 
 	ctx := context.Background()
@@ -77,18 +95,15 @@ func hireWorker(id int, jobs <-chan string, stlWriter *bufio.Writer) {
 		actor := j
 		cursor := ""
 		for {
-			log.Println("worker", id, "working on job", j[:14], "w cursor", cursor)
+			log.Println("worker", id, "working on job", j, "w cursor", cursor)
 
 			output, err := bsky.FeedGetAuthorFeed(ctx, c, actor, cursor, "", true, 100)
-			check(err, "l85", "actor: "+actor, "cursor: "+cursor)
+			if err != nil {
+				check(err, "Error getting author feed.", "actor: "+actor, "cursor: "+cursor)
+				break
+			}
 
-			byteProfile, err := json.Marshal(output)
-			check(err, "l88", "actor: "+actor, "cursor: "+cursor)
-
-			_, err = fmt.Fprintln(stlWriter, string(byteProfile))
-			check(err, "l91", "actor: "+actor, "cursor: "+cursor)
-			err = stlWriter.Flush()
-			check(err, "l93", "actor: "+actor, "cursor: "+cursor)
+			results <- output
 
 			if output.Cursor == nil {
 				break
