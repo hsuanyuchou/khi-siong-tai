@@ -17,9 +17,9 @@ import (
 )
 
 type SacredTimelineEntry struct {
-	Did      string                        `json:"did"`
-	NumPosts int64                         `json:"numPosts"`
-	Posts    []*bsky.FeedDefs_FeedViewPost `json:"posts"`
+	Did      string                    `json:"did"`
+	NumPosts int64                     `json:"numPosts,omitempty"`
+	Posts    []*bsky.FeedDefs_PostView `json:"posts,omitempty"`
 }
 
 func check(e error, msgs ...string) {
@@ -106,7 +106,7 @@ func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) 
 
 		actor := j
 		cursor := ""
-		authorFeed := []*bsky.FeedDefs_FeedViewPost{}
+		postsByAuthor := []*bsky.FeedDefs_PostView{}
 		for {
 			log.Println("worker", id, "working on job", j, "w cursor", cursor)
 
@@ -116,19 +116,32 @@ func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) 
 				break
 			}
 
-			authorFeed = append(authorFeed, output.Feed...)
+			postsByAuthor = appendPostsNoReposts(postsByAuthor, output.Feed)
 
 			if output.Cursor == nil {
 				break
 			}
 			cursor = *output.Cursor
 		}
-		results <- SacredTimelineEntry{Did: j, NumPosts: int64(len(authorFeed)), Posts: authorFeed}
+		results <- SacredTimelineEntry{Did: j, NumPosts: int64(len(postsByAuthor)), Posts: postsByAuthor}
 
 		log.Println("worker", id, "finished job", j)
 	}
 
 	log.Println("worker", id, "dismissed")
+}
+
+func appendPostsNoReposts(postsByAuthor []*bsky.FeedDefs_PostView, outputFeed []*bsky.FeedDefs_FeedViewPost) []*bsky.FeedDefs_PostView {
+	for _, feedViewPost := range outputFeed {
+		if feedViewPost.Reason != nil {
+			if feedViewPost.Reason.FeedDefs_ReasonRepost != nil {
+				continue
+			}
+		}
+		postsByAuthor = append(postsByAuthor, feedViewPost.Post)
+	}
+
+	return postsByAuthor
 }
 
 func prepareInputFile() *os.File {
