@@ -37,11 +37,12 @@ func main() {
 	const numResults = 999_999
 
 	wg := sync.WaitGroup{}
+	writerDone := make(chan bool, 1)
 	jobs := make(chan string, numJobs)
 	results := make(chan SacredTimelineEntry, numResults)
 
 	stlFile := prepareOutputFile()
-	go hireWriter(stlFile, results)
+	go hireWriter(stlFile, results, writerDone)
 
 	for w := 1; w <= numWorkers; w++ {
 		wg.Add(1)
@@ -57,6 +58,7 @@ func main() {
 	close(jobs)
 	wg.Wait()
 	close(results)
+	<-writerDone
 }
 
 func prepareOutputFile() *os.File {
@@ -74,7 +76,7 @@ func prepareOutputFile() *os.File {
 	return stlFile
 }
 
-func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry) {
+func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry, writerDone chan<- bool) {
 	defer stlFile.Close()
 
 	stlWriter := bufio.NewWriter(stlFile)
@@ -89,6 +91,8 @@ func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry) {
 
 	err := stlWriter.Flush()
 	check(err, "Error flushing the write buffer to output.")
+
+	writerDone <- true
 }
 
 func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) {
