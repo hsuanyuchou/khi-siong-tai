@@ -37,12 +37,12 @@ func main() {
 	const numResults = 999_999
 
 	wg := sync.WaitGroup{}
-	writerDone := make(chan bool, 1)
+	writerFlushed := make(chan bool, 1)
 	jobs := make(chan string, numJobs)
 	results := make(chan SacredTimelineEntry, numResults)
 
 	stlFile := prepareOutputFile()
-	go hireWriter(stlFile, results, writerDone)
+	go hireWriter(stlFile, results, writerFlushed)
 
 	for w := 1; w <= numWorkers; w++ {
 		wg.Add(1)
@@ -58,7 +58,7 @@ func main() {
 	close(jobs)
 	wg.Wait()
 	close(results)
-	<-writerDone
+	<-writerFlushed
 }
 
 func prepareOutputFile() *os.File {
@@ -76,7 +76,9 @@ func prepareOutputFile() *os.File {
 	return stlFile
 }
 
-func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry, writerDone chan<- bool) {
+func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry, writerFlushed chan<- bool) {
+	log.Println("writer hired")
+
 	defer stlFile.Close()
 
 	stlWriter := bufio.NewWriter(stlFile)
@@ -92,7 +94,8 @@ func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry, writerDone
 	err := stlWriter.Flush()
 	check(err, "Error flushing the write buffer to output.")
 
-	writerDone <- true
+	log.Println("writer flushed")
+	writerFlushed <- true
 }
 
 func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) {
@@ -154,6 +157,8 @@ func prepareInputFile() *os.File {
 }
 
 func hireScanner(censusFile *os.File, jobs chan<- string) {
+	log.Println("scanner hired")
+
 	defer censusFile.Close()
 
 	censusScanner := bufio.NewScanner(censusFile)
@@ -167,4 +172,6 @@ func hireScanner(censusFile *os.File, jobs chan<- string) {
 		jobs <- censusEntry.Did
 	}
 	check(censusScanner.Err(), "Error buffered-scanning.")
+
+	log.Println("scanner done")
 }
