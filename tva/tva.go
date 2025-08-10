@@ -3,9 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/bluesky-social/indigo/api/bsky"
 	"github.com/bluesky-social/indigo/xrpc"
+	_ "github.com/mattn/go-sqlite3"
 	"github.com/stanfordio/skyfall/pkg/census"
 )
 
@@ -37,12 +38,12 @@ func main() {
 	const numResults = 999_999
 
 	wg := sync.WaitGroup{}
-	writerFlushed := make(chan bool, 1)
+	writerDone := make(chan bool, 1)
 	jobs := make(chan string, numJobs)
 	results := make(chan SacredTimelineEntry, numResults)
 
-	stlFile := prepareOutputFile()
-	go hireWriter(stlFile, results, writerFlushed)
+	stlDB := prepareOutputDB()
+	go hireWriter(stlDB, results, writerDone)
 
 	for w := 1; w <= numWorkers; w++ {
 		wg.Add(1)
@@ -58,7 +59,7 @@ func main() {
 	close(jobs)
 	wg.Wait()
 	close(results)
-	<-writerFlushed
+	<-writerDone
 }
 
 func prepareOutputFile() *os.File {
@@ -76,26 +77,50 @@ func prepareOutputFile() *os.File {
 	return stlFile
 }
 
-func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry, writerFlushed chan<- bool) {
-	log.Println("writer hired")
+func prepareOutputDB() *sql.DB {
+	stlDBFilepath := filepath.Join(".", "sacred-timeline.db")
 
-	defer stlFile.Close()
-
-	stlWriter := bufio.NewWriter(stlFile)
-
-	for output := range results {
-		b, err := json.Marshal(output)
-		check(err, "Error marshaling output.")
-
-		_, err = fmt.Fprintln(stlWriter, string(b))
-		check(err, "Error buffered-writing output.")
+	if _, err := os.Stat(stlDBFilepath); err == nil {
+		log.Fatalln("Output database file exists at " + stlDBFilepath + " .")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		check(err, "Error getting output database file status, but not because it does not exist.")
 	}
 
-	err := stlWriter.Flush()
-	check(err, "Error flushing the write buffer to output.")
+	stlDB, err := sql.Open("sqlite3", stlDBFilepath)
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	log.Println("writer flushed")
-	writerFlushed <- true
+	return stlDB
+}
+
+func hireWriter(db *sql.DB, results <-chan SacredTimelineEntry, writerDone chan<- bool) {
+	log.Println("writer hired")
+	defer func() {
+		log.Println("writer done")
+		writerDone <- true
+	}()
+
+	defer db.Close()
+
+	createTableSQL := `CREATE TABLE IF NOT EXISTS stl (did TEXT, numPosts INTEGER, posts jsonb);`
+	if _, err := db.Exec(createTableSQL); err != nil {
+		log.Fatal(err)
+	}
+	stmt, err := db.Prepare("INSERT INTO stl(did, numPosts, posts) VALUES(?, ?, ?)")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stmt.Close()
+
+	for output := range results {
+		b, err := json.Marshal(output.Posts)
+		check(err, "Error marshaling output.")
+
+		if _, err := stmt.Exec(output.Did, output.NumPosts, b); err != nil {
+			check(err, "Error inserting entry to database.")
+		}
+	}
 }
 
 func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) {
