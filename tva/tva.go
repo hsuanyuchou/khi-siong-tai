@@ -18,9 +18,19 @@ import (
 )
 
 type SacredTimelineEntry struct {
-	Did      string                    `json:"did"`
-	NumPosts int64                     `json:"numPosts,omitempty"`
-	Posts    []*bsky.FeedDefs_PostView `json:"posts,omitempty"`
+	bAuthor     []byte
+	Cid         string
+	bEmbed      []byte
+	IndexedAt   string
+	bLabels     []byte
+	LikeCount   *int64
+	QuoteCount  *int64
+	bRecord     []byte
+	ReplyCount  *int64
+	RepostCount *int64
+	bThreadgate []byte
+	Uri         string
+	bViewer     []byte
 }
 
 func check(e error, msgs ...string) {
@@ -62,21 +72,6 @@ func main() {
 	<-writerDone
 }
 
-func prepareOutputFile() *os.File {
-	stlFilepath := filepath.Join(".", "sacred-timeline.jsonl")
-
-	if _, err := os.Stat(stlFilepath); err == nil {
-		log.Fatalln("Output file exists at " + stlFilepath + " .")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		check(err, "Error getting output file status, but not because it does not exist.")
-	}
-
-	stlFile, err := os.Create(stlFilepath)
-	check(err, "Error creating output file.")
-
-	return stlFile
-}
-
 func prepareOutputDB() *sql.DB {
 	stlDBFilepath := filepath.Join(".", "sacred-timeline.db")
 
@@ -103,21 +98,62 @@ func hireWriter(db *sql.DB, results <-chan SacredTimelineEntry, writerDone chan<
 
 	defer db.Close()
 
-	createTableSQL := `CREATE TABLE IF NOT EXISTS stl (did TEXT, numPosts INTEGER, posts jsonb);`
+	const createTableSQL = `CREATE TABLE IF NOT EXISTS postViews (` +
+		`author jsonb,` +
+		`cid TEXT,` +
+		`embed jsonb,` +
+		`indexedAt TEXT,` +
+		`labels jsonb,` +
+		`likeCount INTEGER,` +
+		`quoteCount INTEGER,` +
+		`record jsonb,` +
+		`replyCount INTEGER,` +
+		`repostCount INTEGER,` +
+		`threadgate jsonb,` +
+		`uri TEXT,` +
+		`viewer jsonb` +
+		`);`
 	if _, err := db.Exec(createTableSQL); err != nil {
 		log.Fatal(err)
 	}
-	stmt, err := db.Prepare("INSERT INTO stl(did, numPosts, posts) VALUES(?, ?, ?)")
+
+	const insertIntoSQL = `INSERT INTO postViews (` +
+		`author,` +
+		`cid,` +
+		`embed,` +
+		`indexedAt,` +
+		`labels,` +
+		`likeCount,` +
+		`quoteCount,` +
+		`record,` +
+		`replyCount,` +
+		`repostCount,` +
+		`threadgate,` +
+		`uri,` +
+		`viewer` +
+		`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	stmt, err := db.Prepare(insertIntoSQL)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer stmt.Close()
 
 	for output := range results {
-		b, err := json.Marshal(output.Posts)
-		check(err, "Error marshaling output.")
-
-		if _, err := stmt.Exec(output.Did, output.NumPosts, b); err != nil {
+		if _, err := stmt.Exec(
+			output.bAuthor,
+			output.Cid,
+			output.bEmbed,
+			output.IndexedAt,
+			output.bLabels,
+			output.LikeCount,
+			output.QuoteCount,
+			output.bRecord,
+			output.ReplyCount,
+			output.RepostCount,
+			output.bThreadgate,
+			output.Uri,
+			output.bViewer,
+		); err != nil {
 			check(err, "Error inserting entry to database.")
 		}
 	}
@@ -134,7 +170,6 @@ func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) 
 
 		actor := j
 		cursor := ""
-		postsByAuthor := []*bsky.FeedDefs_PostView{}
 		for {
 			log.Println("worker", id, "working on job", j, "w cursor", cursor)
 
@@ -144,32 +179,51 @@ func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) 
 				break
 			}
 
-			postsByAuthor = appendPostsNoReposts(postsByAuthor, output.Feed)
+			for _, feedViewPost := range output.Feed {
+				if feedViewPost.Reason != nil {
+					if feedViewPost.Reason.FeedDefs_ReasonRepost != nil {
+						continue
+					}
+				}
+
+				bAuthor, err := json.Marshal(feedViewPost.Post.Author)
+				check(err, "Error marshaling Author.")
+				bEmbed, err := json.Marshal(feedViewPost.Post.Embed)
+				check(err, "Error marshaling Embed.")
+				bLabels, err := json.Marshal(feedViewPost.Post.Labels)
+				check(err, "Error marshaling Labels.")
+				bRecord, err := json.Marshal(feedViewPost.Post.Record)
+				check(err, "Error marshaling Record.")
+				bThreadgate, err := json.Marshal(feedViewPost.Post.Threadgate)
+				check(err, "Error marshaling Threadgate.")
+				bViewer, err := json.Marshal(feedViewPost.Post.Viewer)
+				check(err, "Error marshaling Viewer.")
+
+				results <- SacredTimelineEntry{
+					bAuthor,
+					feedViewPost.Post.Cid,
+					bEmbed,
+					feedViewPost.Post.IndexedAt,
+					bLabels,
+					feedViewPost.Post.LikeCount,
+					feedViewPost.Post.QuoteCount,
+					bRecord,
+					feedViewPost.Post.ReplyCount,
+					feedViewPost.Post.RepostCount,
+					bThreadgate,
+					feedViewPost.Post.Uri,
+					bViewer,
+				}
+			}
 
 			if output.Cursor == nil {
 				break
 			}
 			cursor = *output.Cursor
 		}
-		results <- SacredTimelineEntry{Did: j, NumPosts: int64(len(postsByAuthor)), Posts: postsByAuthor}
-
 		log.Println("worker", id, "finished job", j)
 	}
-
 	log.Println("worker", id, "dismissed")
-}
-
-func appendPostsNoReposts(postsByAuthor []*bsky.FeedDefs_PostView, outputFeed []*bsky.FeedDefs_FeedViewPost) []*bsky.FeedDefs_PostView {
-	for _, feedViewPost := range outputFeed {
-		if feedViewPost.Reason != nil {
-			if feedViewPost.Reason.FeedDefs_ReasonRepost != nil {
-				continue
-			}
-		}
-		postsByAuthor = append(postsByAuthor, feedViewPost.Post)
-	}
-
-	return postsByAuthor
 }
 
 func prepareInputFile() *os.File {
