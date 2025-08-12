@@ -16,12 +16,6 @@ import (
 	"github.com/stanfordio/skyfall/pkg/census"
 )
 
-type SacredTimelineEntry struct {
-	Did      string                    `json:"did"`
-	NumPosts int64                     `json:"numPosts,omitempty"`
-	Posts    []*bsky.FeedDefs_PostView `json:"posts,omitempty"`
-}
-
 func check(e error, msgs ...string) {
 	if e != nil {
 		for _, msg := range msgs {
@@ -39,7 +33,7 @@ func main() {
 	wg := sync.WaitGroup{}
 	writerFlushed := make(chan bool, 1)
 	jobs := make(chan string, numJobs)
-	results := make(chan SacredTimelineEntry, numResults)
+	results := make(chan string, numResults)
 
 	stlFile := prepareOutputFile()
 	go hireWriter(stlFile, results, writerFlushed)
@@ -76,19 +70,16 @@ func prepareOutputFile() *os.File {
 	return stlFile
 }
 
-func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry, writerFlushed chan<- bool) {
+func hireWriter(stlFile *os.File, results <-chan string, writerFlushed chan<- bool) {
 	log.Println("writer hired")
 
 	defer stlFile.Close()
 
 	stlWriter := bufio.NewWriter(stlFile)
 
-	for output := range results {
-		b, err := json.Marshal(output)
-		check(err, "Error marshaling output.")
-
-		_, err = fmt.Fprintln(stlWriter, string(b))
-		check(err, "Error buffered-writing output.")
+	for r := range results {
+		_, err := fmt.Fprintln(stlWriter, r)
+		check(err, "Error buffered-writing result.")
 	}
 
 	err := stlWriter.Flush()
@@ -98,9 +89,10 @@ func hireWriter(stlFile *os.File, results <-chan SacredTimelineEntry, writerFlus
 	writerFlushed <- true
 }
 
-func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) {
+func hireWorker(id int, jobs <-chan string, results chan<- string) {
 	log.Println("worker", id, "hired")
 
+	wg := sync.WaitGroup{}
 	ctx := context.Background()
 	c := &xrpc.Client{Host: "https://public.api.bsky.app"}
 
@@ -109,7 +101,6 @@ func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) 
 
 		actor := j
 		cursor := ""
-		postsByAuthor := []*bsky.FeedDefs_PostView{}
 		for {
 			log.Println("worker", id, "working on job", j, "w cursor", cursor)
 
@@ -119,32 +110,37 @@ func hireWorker(id int, jobs <-chan string, results chan<- SacredTimelineEntry) 
 				break
 			}
 
-			postsByAuthor = appendPostsNoReposts(postsByAuthor, output.Feed)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				hirePreWriteProcessor(output.Feed, results)
+			}()
 
 			if output.Cursor == nil {
 				break
 			}
 			cursor = *output.Cursor
 		}
-		results <- SacredTimelineEntry{Did: j, NumPosts: int64(len(postsByAuthor)), Posts: postsByAuthor}
-
 		log.Println("worker", id, "finished job", j)
 	}
-
+	log.Println("worker", id, "waiting for pre-write processors")
+	wg.Wait()
 	log.Println("worker", id, "dismissed")
 }
 
-func appendPostsNoReposts(postsByAuthor []*bsky.FeedDefs_PostView, outputFeed []*bsky.FeedDefs_FeedViewPost) []*bsky.FeedDefs_PostView {
+func hirePreWriteProcessor(outputFeed []*bsky.FeedDefs_FeedViewPost, results chan<- string) {
 	for _, feedViewPost := range outputFeed {
 		if feedViewPost.Reason != nil {
 			if feedViewPost.Reason.FeedDefs_ReasonRepost != nil {
 				continue
 			}
 		}
-		postsByAuthor = append(postsByAuthor, feedViewPost.Post)
-	}
 
-	return postsByAuthor
+		b, err := json.Marshal(feedViewPost.Post)
+		check(err, "Error marshaling feedViewPost.Post.")
+
+		results <- string(b)
+	}
 }
 
 func prepareInputFile() *os.File {
