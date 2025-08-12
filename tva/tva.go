@@ -113,7 +113,7 @@ func hireWorker(id int, jobs <-chan string, results chan<- string) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				hirePreWriteProcessor(output.Feed, results)
+				hirePreWriteProcessor(output.Feed, results, actor, cursor)
 			}()
 
 			if output.Cursor == nil {
@@ -128,7 +128,7 @@ func hireWorker(id int, jobs <-chan string, results chan<- string) {
 	log.Println("worker", id, "dismissed")
 }
 
-func hirePreWriteProcessor(outputFeed []*bsky.FeedDefs_FeedViewPost, results chan<- string) {
+func hirePreWriteProcessor(outputFeed []*bsky.FeedDefs_FeedViewPost, results chan<- string, actor string, cursor string) {
 	for _, feedViewPost := range outputFeed {
 		if feedViewPost.Reason != nil {
 			if feedViewPost.Reason.FeedDefs_ReasonRepost != nil {
@@ -137,7 +137,7 @@ func hirePreWriteProcessor(outputFeed []*bsky.FeedDefs_FeedViewPost, results cha
 		}
 
 		b, err := json.Marshal(feedViewPost.Post)
-		check(err, "Error marshaling feedViewPost.Post.")
+		check(err, "Error marshaling feedViewPost.Post.", "actor: "+actor, "cursor: "+cursor)
 
 		results <- string(b)
 	}
