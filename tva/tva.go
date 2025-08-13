@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/bluesky-social/indigo/api/bsky"
@@ -100,8 +101,10 @@ func hireWorker(id int, jobs <-chan string, results chan<- string) {
 		log.Println("worker", id, "got job", j)
 
 		actor := j
-		cursor := ""
+		cursors := make([]string, 1)
 		for {
+			cursor := cursors[len(cursors)-1]
+
 			log.Println("worker", id, "working on job", j, "w cursor", cursor)
 
 			output, err := bsky.FeedGetAuthorFeed(ctx, c, actor, cursor, "", true, 100)
@@ -119,7 +122,14 @@ func hireWorker(id int, jobs <-chan string, results chan<- string) {
 			if output.Cursor == nil {
 				break
 			}
-			cursor = *output.Cursor
+
+			nextCursor := *output.Cursor
+
+			if slices.Contains(cursors, nextCursor) {
+				log.Println("Error getting a cursor seen before.", "actor: "+actor, "cursor: "+cursor)
+				break
+			}
+			cursors = append(cursors, nextCursor)
 		}
 		log.Println("worker", id, "finished job", j)
 	}
